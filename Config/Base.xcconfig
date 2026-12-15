@@ -1,0 +1,14 @@
+// Base build configuration for Planned Wallet iOS.
+// Defaults live here BEFORE Local.xcconfig so Local.xcconfig overrides work properly
+// (project-level settings in project.yml would otherwise override xcconfig values).
+BUNDLE_ID_PREFIX = com.plannedwallet
+APP_GROUP_ID = group.$(BUNDLE_ID_PREFIX).iphone
+KEYCHAIN_ACCESS_GROUP = $(BUNDLE_ID_PREFIX).iphone.shared
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+APP_PROVISIONING_PROFILE_SPECIFIER =
+WIDGET_PROVISIONING_PROFILE_SPECIFIER =
+
+// Create a gitignored Local.xcconfig in the ios-mobile root (see Local.xcconfig.example)
+// to supply your Apple Developer DEVELOPMENT_TEAM locally without modifying tracked files.
+#include? "../Local.xcconfig"

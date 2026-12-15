@@ -1,0 +1,39 @@
+# Generated Xcode project (regenerate via `xcodegen generate` or `make generate`)
+PlannedWallet.xcodeproj/
+*.xcworkspace/
+!default.xcworkspace
+
+# Local signing overrides, certificates, keys, and provisioning profiles (NEVER commit)
+Local.xcconfig
+ExportOptions*.plist
+*.p8
+*.p12
+*.cer
+*.pem
+*.key
+*.csr
+*.certSigningRequest
+*.mobileprovision
+*.jks
+*.keystore
+.env
+.env.*
+*.env
+
+# Build artifacts, DerivedData, and test result bundles
+build/
+dist/
+DerivedData/
+.build/
+.swiftpm/
+*.ipa
+*.xcarchive
+*.xcresult
+*.dSYM.zip
+*.dSYM
+
+# macOS & Xcode user state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.moved-aside

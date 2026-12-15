@@ -1,0 +1,131 @@
+name: PlannedWallet
+options:
+  bundleIdPrefix: com.plannedwallet
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+configs:
+  Debug-Prod: debug
+  Release-Prod: release
+  Debug-Stage: debug
+  Release-Stage: release
+
+configFiles:
+  Debug-Prod: Config/Base.xcconfig
+  Release-Prod: Config/Base.xcconfig
+  Debug-Stage: Config/Base.xcconfig
+  Release-Stage: Config/Base.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+  configs:
+    Debug-Prod:
+      TARGET_HOST: "www.plannedwallet.com"
+    Release-Prod:
+      TARGET_HOST: "www.plannedwallet.com"
+    Debug-Stage:
+      TARGET_HOST: "stage.plannedwallet.com"
+    Release-Stage:
+      TARGET_HOST: "stage.plannedwallet.com"
+
+targets:
+  PlannedWallet:
+    type: application
+    platform: iOS
+    sources:
+      - path: PlannedWallet/Sources
+      - path: PlannedWalletWidget/Sources/WidgetDataStore.swift
+      - path: PlannedWallet/Assets.xcassets
+    settings:
+      base:
+        INFOPLIST_FILE: "PlannedWallet/Info.plist"
+        CODE_SIGN_ENTITLEMENTS: "PlannedWallet/PlannedWallet.entitlements"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(BUNDLE_ID_PREFIX).iphone"
+        PRODUCT_NAME: "PlannedWallet"
+        ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: "AccentColor"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        PROVISIONING_PROFILE_SPECIFIER: "$(APP_PROVISIONING_PROFILE_SPECIFIER)"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+    dependencies:
+      - target: PlannedWalletWidget
+        embed: true
+
+  PlannedWalletWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PlannedWalletWidget/Sources
+      - path: PlannedWallet/Sources/Core/AppConfig.swift
+      - path: PlannedWallet/Sources/Core/KeychainStore.swift
+      - path: PlannedWallet/Sources/Core/Models.swift
+      - path: PlannedWallet/Sources/Core/Formatters.swift
+      - path: PlannedWallet/Sources/Core/APIClient.swift
+    settings:
+      base:
+        INFOPLIST_FILE: "PlannedWalletWidget/Info.plist"
+        CODE_SIGN_ENTITLEMENTS: "PlannedWalletWidget/PlannedWalletWidget.entitlements"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(BUNDLE_ID_PREFIX).iphone.widget"
+        PRODUCT_NAME: "PlannedWalletWidget"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        PROVISIONING_PROFILE_SPECIFIER: "$(WIDGET_PROVISIONING_PROFILE_SPECIFIER)"
+        SKIP_INSTALL: "YES"
+
+  PlannedWalletTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PlannedWalletTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(BUNDLE_ID_PREFIX).iphone.tests"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PlannedWallet.app/PlannedWallet"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: PlannedWallet
+
+schemes:
+  PlannedWallet-Prod:
+    build:
+      targets:
+        PlannedWallet: all
+        PlannedWalletWidget: all
+        PlannedWalletTests: [test]
+    run:
+      config: Debug-Prod
+    test:
+      config: Debug-Prod
+      targets:
+        - PlannedWalletTests
+    profile:
+      config: Release-Prod
+    analyze:
+      config: Debug-Prod
+    archive:
+      config: Release-Prod
+
+  PlannedWallet-Stage:
+    build:
+      targets:
+        PlannedWallet: all
+        PlannedWalletWidget: all
+        PlannedWalletTests: [test]
+    run:
+      config: Debug-Stage
+    test:
+      config: Debug-Stage
+      targets:
+        - PlannedWalletTests
+    profile:
+      config: Release-Stage
+    analyze:
+      config: Debug-Stage
+    archive:
+      config: Release-Stage

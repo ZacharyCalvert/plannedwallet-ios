@@ -1,0 +1,6 @@
+// Copy this file to Local.xcconfig (gitignored) and fill in your Events and APIs LLC Team ID.
+// Find your 10-character Team ID at https://developer.apple.com/account -> Membership details.
+DEVELOPMENT_TEAM = YOUR_10_CHAR_TEAM_ID
+CODE_SIGN_STYLE = Automatic
+// Optional: override bundle prefix if testing with a different App ID prefix
+// BUNDLE_ID_PREFIX = com.plannedwallet

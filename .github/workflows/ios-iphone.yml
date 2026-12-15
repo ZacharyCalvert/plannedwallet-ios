@@ -1,0 +1,404 @@
+name: iOS iPhone App & Widget CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      target_host:
+        description: "Backend host baked into the build"
+        required: true
+        default: "www.plannedwallet.com"
+        type: choice
+        options:
+          - "www.plannedwallet.com"
+          - "stage.plannedwallet.com"
+      bundle_id_prefix:
+        description: "Bundle ID prefix (default: com.plannedwallet)"
+        required: false
+        default: "com.plannedwallet"
+        type: string
+      release_to_testflight:
+        description: "Sign and upload to Apple TestFlight (requires protected ios-release environment)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-iphone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Job 1: Public CI — runs on all PRs and pushes with ZERO signing secrets.
+  test-and-build-unsigned:
+    name: Test & Build Unsigned iPhone App
+    runs-on: macos-latest
+    outputs:
+      host: ${{ steps.target.outputs.host }}
+      bundle_prefix: ${{ steps.target.outputs.bundle_prefix }}
+      scheme: ${{ steps.target.outputs.scheme }}
+      release_config: ${{ steps.target.outputs.release_config }}
+      debug_config: ${{ steps.target.outputs.debug_config }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve target environment and scheme
+        id: target
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          INPUT_HOST: ${{ inputs.target_host }}
+          INPUT_BUNDLE_PREFIX: ${{ inputs.bundle_id_prefix }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TARGET_HOST="$INPUT_HOST"
+            BUNDLE_PREFIX="${INPUT_BUNDLE_PREFIX:-com.plannedwallet}"
+          elif [[ "$GITHUB_REF_NAME_FULL" == refs/tags/v* ]]; then
+            TARGET_HOST="www.plannedwallet.com"
+            BUNDLE_PREFIX="com.plannedwallet"
+          else
+            TARGET_HOST="stage.plannedwallet.com"
+            BUNDLE_PREFIX="com.plannedwallet"
+          fi
+
+          # Strictly validate inputs passed via workflow_dispatch
+          if [ "$TARGET_HOST" != "www.plannedwallet.com" ] && [ "$TARGET_HOST" != "stage.plannedwallet.com" ]; then
+            echo "::error::Unsupported target_host."
+            exit 1
+          fi
+          if ! [[ "$BUNDLE_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{1,100}$ ]]; then
+            echo "::error::Invalid bundle_id_prefix format."
+            exit 1
+          fi
+
+          if [ "$TARGET_HOST" = "stage.plannedwallet.com" ]; then
+            SCHEME="PlannedWallet-Stage"
+            RELEASE_CONFIG="Release-Stage"
+            DEBUG_CONFIG="Debug-Stage"
+          else
+            SCHEME="PlannedWallet-Prod"
+            RELEASE_CONFIG="Release-Prod"
+            DEBUG_CONFIG="Debug-Prod"
+          fi
+
+          {
+            echo "host=$TARGET_HOST"
+            echo "bundle_prefix=$BUNDLE_PREFIX"
+            echo "scheme=$SCHEME"
+            echo "release_config=$RELEASE_CONFIG"
+            echo "debug_config=$DEBUG_CONFIG"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Target host: $TARGET_HOST | Scheme: $SCHEME | Prefix: $BUNDLE_PREFIX"
+
+      - name: Install XcodeGen
+        shell: bash
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project and lint plists
+        shell: bash
+        run: |
+          xcodegen generate
+          plutil -lint \
+            PlannedWallet/Info.plist \
+            PlannedWallet/PlannedWallet.entitlements \
+            PlannedWalletWidget/Info.plist \
+            PlannedWalletWidget/PlannedWalletWidget.entitlements
+
+      - name: Run unit tests on iPhone Simulator
+        shell: bash
+        env:
+          SCHEME: ${{ steps.target.outputs.scheme }}
+          DEBUG_CONFIG: ${{ steps.target.outputs.debug_config }}
+          BUNDLE_PREFIX: ${{ steps.target.outputs.bundle_prefix }}
+          TARGET_HOST: ${{ steps.target.outputs.host }}
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          ')
+          if [ -n "$SIM_UDID" ]; then
+            DEST="platform=iOS Simulator,id=$SIM_UDID"
+          else
+            DEST="platform=iOS Simulator,name=iPhone 16"
+          fi
+          echo "Running unit tests on destination: $DEST"
+          xcodebuild test \
+            -project PlannedWallet.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$DEBUG_CONFIG" \
+            -destination "$DEST" \
+            BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
+            TARGET_HOST="$TARGET_HOST" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Build unsigned Release archive (App + Widget Extension)
+        shell: bash
+        env:
+          SCHEME: ${{ steps.target.outputs.scheme }}
+          RELEASE_CONFIG: ${{ steps.target.outputs.release_config }}
+          BUNDLE_PREFIX: ${{ steps.target.outputs.bundle_prefix }}
+          TARGET_HOST: ${{ steps.target.outputs.host }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/ipa
+          xcodebuild archive \
+            -project PlannedWallet.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$RELEASE_CONFIG" \
+            -destination "generic/platform=iOS" \
+            -archivePath build/PlannedWallet.xcarchive \
+            BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
+            TARGET_HOST="$TARGET_HOST" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+          mkdir -p build/Payload
+          cp -R build/PlannedWallet.xcarchive/Products/Applications/PlannedWallet.app build/Payload/
+          (cd build && zip -qry "ipa/PlannedWallet-${SCHEME}-unsigned.ipa" Payload)
+
+      # Public artifact contains ONLY the unsigned binary (zero certificates, UDIDs, or provisioning profiles).
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plannedwallet-ios-${{ steps.target.outputs.scheme }}-unsigned
+          path: build/ipa/*-unsigned.ipa
+          retention-days: 14
+
+  # Job 2: Protected Signing & TestFlight Release — isolated behind GitHub Environment `ios-release`.
+  # Never runs on PRs or normal branch pushes; never uploads signed IPAs or profiles as public artifacts.
+  sign-and-upload-testflight:
+    name: Sign & Upload to Apple TestFlight
+    needs: test-and-build-unsigned
+    if: >-
+      github.actor == 'ZacharyCalvert' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'workflow_dispatch' && inputs.release_to_testflight == true))
+    runs-on: macos-latest
+    environment: ios-release
+    steps:
+      - name: Enforce operator authorization and ref policy
+        shell: bash
+        env:
+          ACTOR: ${{ github.actor }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTOR" != "ZacharyCalvert" ]; then
+            echo "::error::Unauthorized release actor."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [[ "$FULL_REF" != refs/tags/v* ]]; then
+            echo "::error::Signed releases are restricted to v* tags or explicit workflow_dispatch."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify release tag ancestry on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          TAG_COMMIT="$(git rev-parse "${TARGET_SHA}^{commit}")"
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+            echo "::error::Release tag commit is not an ancestor of origin/main."
+            exit 1
+          fi
+
+      - name: Install XcodeGen and generate project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Import Apple signing certificate and provisioning profiles
+        id: signing
+        shell: bash
+        env:
+          TEAM_ID: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          CERT_B64: ${{ secrets.APPLE_BUILD_CERTIFICATE_BASE64 }}
+          P12_PASS: ${{ secrets.APPLE_P12_PASSWORD }}
+          APP_PROFILE_B64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          WIDGET_PROFILE_B64: ${{ secrets.APPLE_WIDGET_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TEAM_ID" ] || [ -z "$CERT_B64" ] || [ -z "$P12_PASS" ] || [ -z "$APP_PROFILE_B64" ] || [ -z "$WIDGET_PROFILE_B64" ]; then
+            echo "::error::Missing required Apple signing secrets in the ios-release GitHub Environment."
+            exit 1
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/pw-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          echo "::add-mask::$KEYCHAIN_PASS"
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          printf '%s' "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR"
+          printf '%s' "$APP_PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/app.mobileprovision"
+          printf '%s' "$WIDGET_PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/widget.mobileprovision"
+
+          APP_PLIST="$(security cms -D -i "$RUNNER_TEMP/app.mobileprovision")"
+          WIDGET_PLIST="$(security cms -D -i "$RUNNER_TEMP/widget.mobileprovision")"
+          APP_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$APP_PLIST")
+          WIDGET_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$WIDGET_PLIST")
+          APP_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$APP_PLIST")
+          WIDGET_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$WIDGET_PLIST")
+
+          cp "$RUNNER_TEMP/app.mobileprovision" "$PROFILES_DIR/$APP_UUID.mobileprovision"
+          cp "$RUNNER_TEMP/widget.mobileprovision" "$PROFILES_DIR/$WIDGET_UUID.mobileprovision"
+
+          {
+            echo "app_uuid=$APP_UUID"
+            echo "widget_uuid=$WIDGET_UUID"
+            echo "app_profile_name=$APP_NAME"
+            echo "widget_profile_name=$WIDGET_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Archive, export signed IPA, and upload to Apple TestFlight
+        shell: bash
+        env:
+          TEAM_ID: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          EXPORT_METHOD: ${{ secrets.APPLE_EXPORT_METHOD }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_B64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+          SCHEME: ${{ needs.test-and-build-unsigned.outputs.scheme }}
+          RELEASE_CONFIG: ${{ needs.test-and-build-unsigned.outputs.release_config }}
+          BUNDLE_PREFIX: ${{ needs.test-and-build-unsigned.outputs.bundle_prefix }}
+          TARGET_HOST: ${{ needs.test-and-build-unsigned.outputs.host }}
+          APP_PROFILE_NAME: ${{ steps.signing.outputs.app_profile_name }}
+          WIDGET_PROFILE_NAME: ${{ steps.signing.outputs.widget_profile_name }}
+        run: |
+          set -euo pipefail
+          METHOD="${EXPORT_METHOD:-app-store-connect}"
+
+          xcodebuild archive \
+            -project PlannedWallet.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$RELEASE_CONFIG" \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/PlannedWallet.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
+            TARGET_HOST="$TARGET_HOST" \
+            APP_PROVISIONING_PROFILE_SPECIFIER="$APP_PROFILE_NAME" \
+            WIDGET_PROVISIONING_PROFILE_SPECIFIER="$WIDGET_PROFILE_NAME"
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${METHOD}</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_PREFIX}.iphone</key>
+              <string>${APP_PROFILE_NAME}</string>
+              <key>${BUNDLE_PREFIX}.iphone.widget</key>
+              <string>${WIDGET_PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          mkdir -p "$RUNNER_TEMP/ipa"
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/PlannedWallet.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/ipa"
+
+          if [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_B64" ]; then
+            mkdir -p "$RUNNER_TEMP/private_keys"
+            printf '%s' "$ASC_KEY_B64" | base64 --decode > "$RUNNER_TEMP/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+            chmod 600 "$RUNNER_TEMP/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+            IPA_FILE="$(find "$RUNNER_TEMP/ipa" -maxdepth 1 -name '*.ipa' | head -n 1)"
+            API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys" xcrun altool \
+              --upload-app \
+              -f "$IPA_FILE" \
+              -t ios \
+              --apiKey "$ASC_KEY_ID" \
+              --apiIssuer "$ASC_ISSUER_ID"
+            echo "Uploaded signed build to Apple TestFlight / App Store Connect."
+          else
+            echo "::warning::Signed IPA exported cleanly, but App Store Connect API secrets are not set — skipping TestFlight upload. Signed IPAs are intentionally never published as public GitHub artifacts."
+          fi
+
+      - name: Clean up signing keychain, certificates, profiles, and signed IPA
+        if: always()
+        shell: bash
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          APP_UUID: ${{ steps.signing.outputs.app_uuid }}
+          WIDGET_UUID: ${{ steps.signing.outputs.widget_uuid }}
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -rf \
+            "$RUNNER_TEMP/cert.p12" \
+            "$RUNNER_TEMP/app.mobileprovision" \
+            "$RUNNER_TEMP/widget.mobileprovision" \
+            "$RUNNER_TEMP/ExportOptions.plist" \
+            "$RUNNER_TEMP/private_keys" \
+            "$RUNNER_TEMP/ipa" \
+            "$RUNNER_TEMP/PlannedWallet.xcarchive"
+          if [ -n "$APP_UUID" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$APP_UUID.mobileprovision"
+          fi
+          if [ -n "$WIDGET_UUID" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$WIDGET_UUID.mobileprovision"
+          fi
