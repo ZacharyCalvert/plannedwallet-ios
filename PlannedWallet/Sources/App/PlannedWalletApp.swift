@@ -50,6 +50,14 @@ private struct RootContentView: View {
 private struct MainTabView: View {
     @EnvironmentObject private var store: SessionStore
 
+    private var showSessionTabs: Bool {
+        store.isSignedIn && !store.needsPolicyApproval
+    }
+
+    private var showPerspectivesTab: Bool {
+        showSessionTabs && (!store.hasLoadedAccounts || !store.accounts.isEmpty)
+    }
+
     var body: some View {
         TabView(selection: $store.selectedTab) {
             NavigationStack {
@@ -68,6 +76,38 @@ private struct MainTabView: View {
                 Label("Quick Expense", systemImage: "creditcard.fill")
             }
             .tag(AppTab.quickAdd)
+
+            if showSessionTabs {
+                NavigationStack {
+                    AccountsListView()
+                        .navigationTitle("Accounts")
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                EnvironmentBadgeView()
+                            }
+                        }
+                }
+                .tabItem {
+                    Label("Accounts", systemImage: "building.columns.fill")
+                }
+                .tag(AppTab.accounts)
+            }
+
+            if showPerspectivesTab {
+                NavigationStack {
+                    PerspectivesListView()
+                        .navigationTitle("Perspectives")
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                EnvironmentBadgeView()
+                            }
+                        }
+                }
+                .tabItem {
+                    Label("Perspectives", systemImage: "chart.xyaxis.line")
+                }
+                .tag(AppTab.perspectives)
+            }
 
             NavigationStack {
                 SettingsView()

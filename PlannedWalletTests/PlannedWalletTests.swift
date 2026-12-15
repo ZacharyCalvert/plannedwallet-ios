@@ -238,4 +238,157 @@ final class PlannedWalletTests: XCTestCase {
         let date = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12))!
         XCTAssertEqual(Formatters.isoString(from: date, calendar: utcCal), "2026-12-14")
     }
+
+    func testCheckingRecordWriteRequestEncodesExplicitNullsForStrictJSON() throws {
+        let req = CheckingRecordWriteRequest(
+            value: -35.20,
+            dateSent: "2026-12-15",
+            dateCleared: nil,
+            categoryID: nil,
+            entity: "Corner Grocery",
+            description: "Weekly produce"
+        )
+        let data = try JSONEncoder().encode(req)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        XCTAssertEqual(json["value"] as? Double, -35.20)
+        XCTAssertEqual(json["date_sent"] as? String, "2026-12-15")
+        XCTAssertTrue(json["date_cleared"] is NSNull)
+        XCTAssertTrue(json["category_id"] is NSNull)
+        XCTAssertEqual(json["entity"] as? String, "Corner Grocery")
+        XCTAssertEqual(json["description"] as? String, "Weekly produce")
+        XCTAssertEqual(
+            Set(json.keys),
+            ["value", "date_sent", "date_cleared", "category_id", "entity", "description"]
+        )
+    }
+
+    func testCheckingRunningBalancesTotalsAndExpenseBreakdown() {
+        // Newest-first order matching backend GET /accounts/{id}/records
+        let records = [
+            CheckingRecordDTO(
+                id: "r3", accountID: "a1", categoryID: "c-food", reconcileReportID: nil,
+                value: -25.50, dateSent: "2026-12-15", dateCleared: nil,
+                entity: "Coffee Shop", description: "", createdAt: "2026-12-15T12:00:00Z", updatedAt: "2026-12-15T12:00:00Z"
+            ),
+            CheckingRecordDTO(
+                id: "r2", accountID: "a1", categoryID: "c-food", reconcileReportID: nil,
+                value: -74.50, dateSent: "2026-12-10", dateCleared: "2026-12-11",
+                entity: "Supermarket", description: "", createdAt: "2026-12-10T12:00:00Z", updatedAt: "2026-12-10T12:00:00Z"
+            ),
+            CheckingRecordDTO(
+                id: "r1", accountID: "a1", categoryID: nil, reconcileReportID: "rep-1",
+                value: 1000.00, dateSent: "2026-12-01", dateCleared: "2026-12-01",
+                entity: "Employer Payroll", description: "", createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z"
+            ),
+        ]
+
+        let rows = LedgerCalculations.computeCheckingRows(records)
+        XCTAssertEqual(rows.map(\.record.id), ["r3", "r2", "r1"])
+        XCTAssertEqual(rows[2].runningBalance, 1000.00)
+        XCTAssertEqual(rows[1].runningBalance, 925.50)
+        XCTAssertEqual(rows[0].runningBalance, 900.00)
+        XCTAssertTrue(rows[2].record.isReconciled)
+        XCTAssertFalse(rows[0].record.isCleared)
+
+        let totals = LedgerCalculations.computeCheckingTotals(records)
+        XCTAssertEqual(totals.sentBalance, 900.00)
+        XCTAssertEqual(totals.clearedBalance, 925.50)
+        XCTAssertEqual(totals.pendingCount, 1)
+        XCTAssertEqual(totals.clearedCount, 2)
+
+        let trend = LedgerCalculations.computeCheckingTrend(records)
+        XCTAssertEqual(trend.map(\.isoDate), ["2026-12-01", "2026-12-10", "2026-12-15"])
+        XCTAssertEqual(trend.map(\.value), [1000.00, 925.50, 900.00])
+
+        let categories = [
+            CategoryDTO(id: "c-food", userID: nil, name: "Groceries", isDefault: true, createdAt: "", updatedAt: "")
+        ]
+        let breakdown = LedgerCalculations.computeExpenseBreakdown(records: records, categories: categories)
+        XCTAssertEqual(breakdown.count, 1)
+        XCTAssertEqual(breakdown[0].name, "Groceries")
+        XCTAssertEqual(breakdown[0].totalAmount, 100.00)
+        XCTAssertEqual(breakdown[0].recordCount, 2)
+        XCTAssertEqual(breakdown[0].sharePercentage, 100.0, accuracy: 0.01)
+    }
+
+    func testSnapshotFlowAndLoanSummaryCalculations() {
+        let flows = [
+            AccountSnapshotFlowDTO(
+                id: "f1", accountID: "s1", amount: 1000, flowDate: "2026-01-01",
+                description: "Initial", createdAt: "", updatedAt: ""
+            ),
+            AccountSnapshotFlowDTO(
+                id: "f2", accountID: "s1", amount: -200, flowDate: "2026-06-01",
+                description: "Withdrawal", createdAt: "", updatedAt: ""
+            ),
+        ]
+        let flowSummary = LedgerCalculations.computeSnapshotFlowSummary(latestValuation: 950, flows: flows)
+        XCTAssertEqual(flowSummary?.totalIn, 1000)
+        XCTAssertEqual(flowSummary?.totalOut, 200)
+        XCTAssertEqual(flowSummary?.netContributed, 800)
+        XCTAssertEqual(flowSummary?.netGainLoss, 150)
+        XCTAssertEqual(flowSummary?.returnPercentage ?? 0, 15.0, accuracy: 0.01)
+
+        let loanDetails = LoanDetailsDTO(
+            startDate: "2024-01-01",
+            originalPrincipal: 20000,
+            trackingStartDate: "2026-01-01",
+            trackingStartPrincipal: 10000,
+            lastPaidDate: "2026-02-01"
+        )
+        let loanRecords = [
+            LoanRecordDTO(
+                id: "l1", accountID: "loan-1", paymentDate: "2026-02-01",
+                paymentAmount: 600, principalRemaining: 9500, description: "Feb payment",
+                createdAt: "", updatedAt: ""
+            ),
+        ]
+        let loanMetrics = LedgerCalculations.computeLoanSummary(details: loanDetails, records: loanRecords)
+        XCTAssertEqual(loanMetrics.currentPrincipal, 9500)
+        XCTAssertEqual(loanMetrics.percentPaidDown, 52.5, accuracy: 0.01)
+        XCTAssertEqual(loanMetrics.observedInterestPaid, 100)
+        XCTAssertTrue(loanMetrics.isBaselineScoped)
+    }
+
+    func testPerspectiveViewDecodesTrendAndAccountContributions() throws {
+        let json = """
+        {
+          "perspective": {
+            "id": "p-1",
+            "user_id": "u-1",
+            "name": "Net Worth",
+            "description": "All accounts",
+            "access_level": "admin",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-12-15T00:00:00Z"
+          },
+          "settings": {
+            "id": "ps-1",
+            "perspective_id": "p-1",
+            "show_financial_trend": true,
+            "show_categories": true,
+            "show_earmarks": false,
+            "calculate_average_daily_spend": true,
+            "track_ruined_date": false
+          },
+          "accounts": [],
+          "current_total_value": 12450.75,
+          "trend": [
+            {
+              "date": "2026-12-15",
+              "total_value": 12450.75,
+              "account_values": { "a-1": 15000.0, "a-loan": -2549.25 }
+            }
+          ],
+          "average_daily_spend": 65.25
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(PerspectiveViewDTO.self, from: json)
+        XCTAssertEqual(decoded.perspective.name, "Net Worth")
+        XCTAssertEqual(decoded.currentTotalValue, 12450.75)
+        XCTAssertEqual(decoded.trend?.first?.accountValues?["a-loan"], -2549.25)
+        XCTAssertEqual(decoded.averageDailySpend, 65.25)
+    }
 }

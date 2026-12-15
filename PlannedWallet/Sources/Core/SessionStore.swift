@@ -5,6 +5,8 @@ import WidgetKit
 /// Primary tabs in the iPhone app.
 enum AppTab: Hashable {
     case quickAdd
+    case accounts
+    case perspectives
     case account
 }
 
@@ -33,6 +35,13 @@ final class SessionStore: ObservableObject {
     @Published var billingStatus: BillingStatusResponse?
     @Published var needsPolicyApproval: Bool = false
     @Published var readOnlyBanner: String = ""
+
+    // Active-session read/review catalog (memory-only; cleared on session sign-out/expiry)
+    @Published var accounts: [AccountDTO] = []
+    @Published var perspectives: [PerspectiveDTO] = []
+    @Published var categories: [CategoryDTO] = []
+    @Published var accountBalances: [String: Double] = [:]
+    @Published var hasLoadedAccounts: Bool = false
 
     // 6-month hardware-unlocked Keychain widget token state
     @Published var isWidgetEnrolled: Bool = false
@@ -133,6 +142,98 @@ final class SessionStore: ObservableObject {
             billingStatus = try await APIClient.shared.fetchBillingStatus(token: standardToken)
         } catch {
             // Billing status is informational and optional
+        }
+
+        _ = await refreshSignedInCatalog()
+        await refreshAccountBalancePreviews()
+    }
+
+    /// Loads Accounts, Perspectives, and Categories for an active full session.
+    @discardableResult
+    func refreshSignedInCatalog() async -> String? {
+        guard isSignedIn, !needsPolicyApproval else { return nil }
+        let token = standardToken
+        do {
+            async let accountsTask = APIClient.shared.fetchAccounts(token: token)
+            async let perspectivesTask = APIClient.shared.fetchPerspectives(token: token)
+            async let categoriesTask = APIClient.shared.fetchCategories(token: token)
+
+            let fetchedAccounts = try await accountsTask
+            accounts = LedgerCalculations.sortAccountsForDisplay(fetchedAccounts)
+            hasLoadedAccounts = true
+
+            if let fetchedPerspectives = try? await perspectivesTask {
+                perspectives = fetchedPerspectives.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+            }
+            if let fetchedCategories = try? await categoriesTask {
+                categories = fetchedCategories.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+            }
+            if accounts.isEmpty && selectedTab == .perspectives {
+                selectedTab = .accounts
+            }
+            return nil
+        } catch let err as APIError {
+            handleGlobalAPIError(err)
+            return err.localizedDescription
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Lazily loads current balance/valuation previews for each account in the active session.
+    func refreshAccountBalancePreviews() async {
+        guard isSignedIn, !accounts.isEmpty else { return }
+        let token = standardToken
+        let snapshot = accounts
+        var resolved: [String: Double] = [:]
+
+        await withTaskGroup(of: (String, Double?).self) { group in
+            for account in snapshot {
+                group.addTask {
+                    let value = await Self.fetchAccountPreviewValue(account: account, token: token)
+                    return (account.id, value)
+                }
+            }
+            for await (id, value) in group {
+                if let value {
+                    resolved[id] = value
+                }
+            }
+        }
+        guard isSignedIn else { return }
+        for (id, value) in resolved {
+            accountBalances[id] = value
+        }
+    }
+
+    private static func fetchAccountPreviewValue(account: AccountDTO, token: String) async -> Double? {
+        switch account.kind {
+        case .checking, .savings, .creditCard:
+            guard let recs = try? await APIClient.shared.fetchCheckingRecords(token: token, accountID: account.id) else {
+                return nil
+            }
+            return LedgerCalculations.computeCheckingTotals(recs).sentBalance
+        case .snapshot:
+            guard let snaps = try? await APIClient.shared.fetchAccountSnapshots(token: token, accountID: account.id) else {
+                return nil
+            }
+            return snaps.last?.value ?? 0
+        case .asset:
+            guard let summary = try? await APIClient.shared.fetchAssetAccountSummary(token: token, accountID: account.id) else {
+                return nil
+            }
+            return summary.totalValue
+        case .loan:
+            guard let recs = try? await APIClient.shared.fetchLoanRecords(token: token, accountID: account.id) else {
+                return nil
+            }
+            return LedgerCalculations.computeLoanSummary(details: account.loanDetails, records: recs).currentPrincipal
+        case .unknown:
+            return nil
         }
     }
 
@@ -264,6 +365,14 @@ final class SessionStore: ObservableObject {
         profile = nil
         billingStatus = nil
         needsPolicyApproval = false
+        accounts = []
+        perspectives = []
+        categories = []
+        accountBalances = [:]
+        hasLoadedAccounts = false
+        if selectedTab == .accounts || selectedTab == .perspectives {
+            selectedTab = .quickAdd
+        }
         if activeSheet == .policyApproval {
             activeSheet = nil
         }

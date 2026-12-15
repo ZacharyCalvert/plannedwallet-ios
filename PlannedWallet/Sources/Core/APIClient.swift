@@ -45,7 +45,7 @@ final class APIClient {
         return .httpError(status: status, code: code, message: message)
     }
 
-    private func request<T: Decodable>(
+    func request<T: Decodable>(
         method: String,
         path: String,
         token: String? = nil,
