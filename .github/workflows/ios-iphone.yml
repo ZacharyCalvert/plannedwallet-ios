@@ -313,6 +313,7 @@ jobs:
           RELEASE_CONFIG: ${{ needs.test-and-build-unsigned.outputs.release_config }}
           BUNDLE_PREFIX: ${{ needs.test-and-build-unsigned.outputs.bundle_prefix }}
           TARGET_HOST: ${{ needs.test-and-build-unsigned.outputs.host }}
+          BUILD_NUMBER: ${{ github.run_number }}
           APP_PROFILE_NAME: ${{ steps.signing.outputs.app_profile_name }}
           WIDGET_PROFILE_NAME: ${{ steps.signing.outputs.widget_profile_name }}
         run: |
@@ -329,6 +330,7 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
             TARGET_HOST="$TARGET_HOST" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             APP_PROVISIONING_PROFILE_SPECIFIER="$APP_PROFILE_NAME" \
             WIDGET_PROVISIONING_PROFILE_SPECIFIER="$WIDGET_PROFILE_NAME"
 
