@@ -40,6 +40,7 @@ targets:
       - path: PlannedWallet/Sources
       - path: PlannedWalletWidget/Sources/WidgetDataStore.swift
       - path: PlannedWallet/Assets.xcassets
+      - path: PlannedWallet/PrivacyInfo.xcprivacy
     settings:
       base:
         INFOPLIST_FILE: "PlannedWallet/Info.plist"
@@ -49,6 +50,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: "AccentColor"
         PROVISIONING_PROFILE_SPECIFIER: "$(APP_PROVISIONING_PROFILE_SPECIFIER)"
+        TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
     dependencies:
       - target: PlannedWalletWidget
@@ -64,6 +66,7 @@ targets:
       - path: PlannedWallet/Sources/Core/Models.swift
       - path: PlannedWallet/Sources/Core/Formatters.swift
       - path: PlannedWallet/Sources/Core/APIClient.swift
+      - path: PlannedWalletWidget/PrivacyInfo.xcprivacy
     settings:
       base:
         INFOPLIST_FILE: "PlannedWalletWidget/Info.plist"
@@ -71,6 +74,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(BUNDLE_ID_PREFIX).iphone.widget"
         PRODUCT_NAME: "PlannedWalletWidget"
         PROVISIONING_PROFILE_SPECIFIER: "$(WIDGET_PROVISIONING_PROFILE_SPECIFIER)"
+        TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: "YES"
 
   PlannedWalletTests:
@@ -81,6 +85,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(BUNDLE_ID_PREFIX).iphone.tests"
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PlannedWallet.app/PlannedWallet"
         BUNDLE_LOADER: "$(TEST_HOST)"

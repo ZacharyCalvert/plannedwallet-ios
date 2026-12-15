@@ -32,7 +32,9 @@ xcodegen generate
 plutil -lint \
     PlannedWallet/Info.plist \
     PlannedWallet/PlannedWallet.entitlements \
+    PlannedWallet/PrivacyInfo.xcprivacy \
     PlannedWalletWidget/Info.plist \
-    PlannedWalletWidget/PlannedWalletWidget.entitlements
+    PlannedWalletWidget/PlannedWalletWidget.entitlements \
+    PlannedWalletWidget/PrivacyInfo.xcprivacy
 
 echo "Xcode Cloud post-clone setup complete."
