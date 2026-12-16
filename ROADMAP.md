@@ -88,11 +88,15 @@ This roadmap is the single source of truth for the phased expansion of the nativ
   - [ ] Add a **Split** action to the transaction editor sheet for unreconciled records and replicate the multi-row split modal UX.
 
 ### 3. Merchant / Recipient Typeahead Autocomplete on New Records
+- **Backend / API Contract (`GET /api/v1/mobile/accounts/{accountId}/vendors`)**:
+  - Uses the mobile widget token (`limitation: "mobile"` Bearer JWT + `X-Mobile-Identifier`) and requires `edit` or `admin` access on a `checking`, `savings`, or `credit card` account (`400 INVALID_ACCOUNT_TYPE` for `snapshot`/`asset`/`loan`, `403` for `read`-only or non-mobile token, `404` for unauthorized account).
+  - Returns `{ "account_id": "<uuid>", "vendors": [ { "entity": "Corner Grocery", "category_id": "<uuid or null>" } ] }` containing all distinct merchants (trimmed & case-insensitively deduplicated) with `date_sent` within the last **365 days**, paired with each merchant's most recently used `category_id`, ordered most-recently-used first without exposing balances, amounts, or descriptions.
 - **Web UI Behavior (No backend API changes; filters existing account `records`)**:
   - When adding a new checking, savings, or credit card record, typing 2+ characters in the `Recipient`/`Sender` field opens a non-blocking case-insensitive dropdown with the top 5 closest matching merchants (prefix matches ranked ahead of mid-string matches, then frequency and recency).
   - Selecting a suggestion populates the field and auto-fills the merchant's most recent category while still allowing free-form typing.
 - **Required Mobile UI Work**:
-  - [ ] Add matching typeahead suggestion chips/dropdown on the payee field in full account detail creation views (upgrading the MVP's recent-merchants chip strip with category auto-fill where full account history is loaded).
+  - [x] Add `MobileVendorSummary` / `MobileVendorsResponse` DTOs, call `GET /api/v1/mobile/accounts/{accountId}/vendors` in Quick Add (mobile token) with App Group offline caching, show a case-insensitive dropdown after 2+ characters that auto-assigns the vendor's last-used category, and queue network/out-of-US failed Quick Add submissions for automatic replay on app open, widget refresh, or Shortcuts run.
+  - [ ] Add matching typeahead suggestion chips/dropdown on the payee field in full account detail creation views.
 
 ### 4. Credit Card Monthly Payment Alert Reminders (`accounts.alert_on`, `accounts.alert_day`)
 - **Backend / API Contract (`POST /api/v1/accounts`, `PATCH /api/v1/accounts/{accountId}`, `POST /api/v1/accounts/{accountId}/alert/paid`)**:

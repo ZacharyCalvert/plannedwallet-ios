@@ -66,6 +66,7 @@ targets:
       - path: PlannedWallet/Sources/Core/Models.swift
       - path: PlannedWallet/Sources/Core/Formatters.swift
       - path: PlannedWallet/Sources/Core/APIClient.swift
+      - path: PlannedWallet/Sources/Core/MobileSubmissionQueue.swift
       - path: PlannedWalletWidget/PrivacyInfo.xcprivacy
     settings:
       base:

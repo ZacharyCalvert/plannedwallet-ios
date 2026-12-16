@@ -143,21 +143,42 @@ struct LogExpenseIntent: AppIntent {
             entity: cleanMerchant,
             categoryID: categoryID
         )
-
-        _ = try await APIClient.shared.createMobileRecord(
-            mobileToken: active.token,
-            mobileIdentifier: deviceID,
-            accountID: account.id,
-            payload: payload,
-            isWidget: true
-        )
-
-        WidgetDataStore.recordRecentMerchant(cleanMerchant)
         let summary = "\(Formatters.currency(roundedExpense)) at \(cleanMerchant) (\(account.name))"
-        WidgetDataStore.saveLastStatus(summary)
-        WidgetCenter.shared.reloadAllTimelines()
 
-        return .result(dialog: "Logged \(summary).")
+        _ = await MobileSubmissionQueue.shared.flushPendingSubmissions(isWidget: true)
+
+        do {
+            _ = try await APIClient.shared.createMobileRecord(
+                mobileToken: active.token,
+                mobileIdentifier: deviceID,
+                accountID: account.id,
+                payload: payload,
+                isWidget: true
+            )
+
+            WidgetDataStore.recordRecentMerchant(cleanMerchant)
+            WidgetDataStore.upsertCachedVendor(
+                MobileVendorSummary(entity: cleanMerchant, categoryID: categoryID),
+                forAccountID: account.id
+            )
+            WidgetDataStore.saveLastStatus(summary)
+            WidgetCenter.shared.reloadAllTimelines()
+
+            return .result(dialog: "Logged \(summary).")
+        } catch {
+            if APIClient.isQueueableNetworkError(error) {
+                let queued = QueuedMobileSubmission(
+                    accountID: account.id,
+                    accountName: account.name,
+                    payload: payload
+                )
+                await MobileSubmissionQueue.shared.enqueue(queued)
+                return .result(
+                    dialog: "Queued \(summary). It will be sent automatically when network access on US networks is restored."
+                )
+            }
+            throw error
+        }
     }
 }
 

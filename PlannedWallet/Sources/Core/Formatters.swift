@@ -129,6 +129,35 @@ enum Formatters {
         return slots.compactMap { $0 }
     }
 
+    /// Case-insensitive vendor autocomplete triggered once at least 2 characters are entered.
+    /// Prefix matches rank ahead of mid-string matches, preserving the server's recency order within each group.
+    static func matchVendors(
+        _ vendors: [MobileVendorSummary],
+        query: String,
+        limit: Int = 6
+    ) -> [MobileVendorSummary] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, limit > 0 else { return [] }
+
+        var prefixMatches: [MobileVendorSummary] = []
+        var containsMatches: [MobileVendorSummary] = []
+
+        for vendor in vendors {
+            let candidate = vendor.entity.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidate.isEmpty,
+                  candidate.caseInsensitiveCompare(trimmed) != .orderedSame,
+                  candidate.localizedCaseInsensitiveContains(trimmed) else {
+                continue
+            }
+            if candidate.range(of: trimmed, options: [.caseInsensitive, .anchored]) != nil {
+                prefixMatches.append(vendor)
+            } else {
+                containsMatches.append(vendor)
+            }
+        }
+        return Array((prefixMatches + containsMatches).prefix(limit))
+    }
+
     private static func accountSortRank(_ type: String) -> Int {
         switch type.lowercased() {
         case "credit card", "credit_card": return 0

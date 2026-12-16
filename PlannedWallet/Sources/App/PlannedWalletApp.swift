@@ -12,10 +12,16 @@ struct PlannedWalletApp: App {
                 .onOpenURL { url in
                     store.handleIncomingURL(url)
                 }
+                .task {
+                    _ = await store.flushPendingQuickAddSubmissions()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         store.syncWidgetEnrollmentFromKeychain()
                         store.recordActivityAndMaybeRefresh()
+                        Task {
+                            _ = await store.flushPendingQuickAddSubmissions()
+                        }
                     }
                 }
         }
@@ -54,7 +60,7 @@ private struct MainTabView: View {
         store.isSignedIn && !store.needsPolicyApproval
     }
 
-    private var showPerspectivesTab: Bool {
+    private var showAccountDependentTabs: Bool {
         showSessionTabs && (!store.hasLoadedAccounts || !store.accounts.isEmpty)
     }
 
@@ -78,22 +84,14 @@ private struct MainTabView: View {
             .tag(AppTab.quickAdd)
 
             if showSessionTabs {
-                NavigationStack {
-                    AccountsListView()
-                        .navigationTitle("Accounts")
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                EnvironmentBadgeView()
-                            }
-                        }
-                }
-                .tabItem {
-                    Label("Accounts", systemImage: "building.columns.fill")
-                }
-                .tag(AppTab.accounts)
+                AccountsAndIncomeTab()
+                    .tabItem {
+                        Label("Accounts", systemImage: "building.columns.fill")
+                    }
+                    .tag(AppTab.accounts)
             }
 
-            if showPerspectivesTab {
+            if showAccountDependentTabs {
                 NavigationStack {
                     PerspectivesListView()
                         .navigationTitle("Perspectives")
@@ -107,6 +105,20 @@ private struct MainTabView: View {
                     Label("Perspectives", systemImage: "chart.xyaxis.line")
                 }
                 .tag(AppTab.perspectives)
+
+                NavigationStack {
+                    BudgetsListView()
+                        .navigationTitle("Budgets")
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                EnvironmentBadgeView()
+                            }
+                        }
+                }
+                .tabItem {
+                    Label("Budgets", systemImage: "gauge.with.dots.needle.33percent")
+                }
+                .tag(AppTab.budgets)
             }
 
             NavigationStack {
@@ -122,6 +134,46 @@ private struct MainTabView: View {
                 Label("Account", systemImage: "person.crop.circle")
             }
             .tag(AppTab.account)
+        }
+    }
+}
+
+private enum AccountsSubSection: String, CaseIterable, Identifiable {
+    case accounts = "Accounts"
+    case income = "Income"
+
+    var id: String { rawValue }
+}
+
+private struct AccountsAndIncomeTab: View {
+    @State private var section: AccountsSubSection = .accounts
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch section {
+                case .accounts:
+                    AccountsListView()
+                case .income:
+                    IncomesListView()
+                }
+            }
+            .navigationTitle(section.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("Section", selection: $section) {
+                        ForEach(AccountsSubSection.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 210)
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    EnvironmentBadgeView()
+                }
+            }
         }
     }
 }

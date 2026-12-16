@@ -49,6 +49,11 @@ private enum WidgetEntryFactory {
         WidgetDataStore.saveTargets(sorted)
     }
 
+    /// Flushes any offline-queued Quick Add submissions whenever the widget wakes while the iPhone is unlocked.
+    static func flushPendingSubmissionsIfNeeded() async {
+        _ = await MobileSubmissionQueue.shared.flushPendingSubmissions(isWidget: true)
+    }
+
     static func makeEntry(choices: [WidgetSlotChoice]) -> QuickExpenseEntry {
         let cached = WidgetDataStore.loadTargets()
         let ordered = Formatters.resolveAccountSlots(cached.accounts, choices: choices)
@@ -90,6 +95,7 @@ struct SingleCardExpenseProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: ConfigureSingleCardWidgetIntent, in context: Context) async -> Timeline<QuickExpenseEntry> {
+        await WidgetEntryFactory.flushPendingSubmissionsIfNeeded()
         await WidgetEntryFactory.refreshCachedTargetsIfNeeded()
         let choice = WidgetEntryFactory.slotChoice(for: configuration.$account)
         let entry = WidgetEntryFactory.makeEntry(choices: [choice])
@@ -113,6 +119,7 @@ struct ThreeCardExpenseProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: ConfigureThreeCardWidgetIntent, in context: Context) async -> Timeline<QuickExpenseEntry> {
+        await WidgetEntryFactory.flushPendingSubmissionsIfNeeded()
         await WidgetEntryFactory.refreshCachedTargetsIfNeeded()
         let choices = [
             WidgetEntryFactory.slotChoice(for: configuration.$firstAccount),

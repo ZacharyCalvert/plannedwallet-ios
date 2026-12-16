@@ -7,6 +7,7 @@ enum AppTab: Hashable {
     case quickAdd
     case accounts
     case perspectives
+    case budgets
     case account
 }
 
@@ -39,6 +40,8 @@ final class SessionStore: ObservableObject {
     // Active-session read/review catalog (memory-only; cleared on session sign-out/expiry)
     @Published var accounts: [AccountDTO] = []
     @Published var perspectives: [PerspectiveDTO] = []
+    @Published var budgets: [BudgetDTO] = []
+    @Published var recurringTransactions: [RecurringTransactionDTO] = []
     @Published var categories: [CategoryDTO] = []
     @Published var accountBalances: [String: Double] = [:]
     @Published var hasLoadedAccounts: Bool = false
@@ -49,6 +52,8 @@ final class SessionStore: ObservableObject {
     @Published var widgetTokenExpiresAt: String = ""
     @Published var widgetTargets: MobileTargetsResponse = MobileTargetsResponse(accounts: [], categories: [])
     @Published var widgetNotice: String = ""
+    @Published var pendingQuickAddCount: Int = 0
+    @Published var pendingQueueBanner: String = ""
 
     // Navigation & single centralized sheet router (prevents SignIn -> PolicyApproval collision)
     @Published var selectedTab: AppTab = .quickAdd
@@ -62,6 +67,7 @@ final class SessionStore: ObservableObject {
     init() {
         syncWidgetEnrollmentFromKeychain()
         widgetTargets = WidgetDataStore.loadTargets()
+        pendingQuickAddCount = WidgetDataStore.loadPendingSubmissions().count
         startExpiryWatchdog()
     }
 
@@ -148,7 +154,7 @@ final class SessionStore: ObservableObject {
         await refreshAccountBalancePreviews()
     }
 
-    /// Loads Accounts, Perspectives, and Categories for an active full session.
+    /// Loads Accounts, Perspectives, Budgets, Recurring Transactions, and Categories for an active full session.
     @discardableResult
     func refreshSignedInCatalog() async -> String? {
         guard isSignedIn, !needsPolicyApproval else { return nil }
@@ -156,6 +162,8 @@ final class SessionStore: ObservableObject {
         do {
             async let accountsTask = APIClient.shared.fetchAccounts(token: token)
             async let perspectivesTask = APIClient.shared.fetchPerspectives(token: token)
+            async let budgetsTask = APIClient.shared.fetchBudgets(token: token)
+            async let recurringTask = APIClient.shared.fetchRecurringTransactions(token: token)
             async let categoriesTask = APIClient.shared.fetchCategories(token: token)
 
             let fetchedAccounts = try await accountsTask
@@ -167,12 +175,20 @@ final class SessionStore: ObservableObject {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
             }
+            if let fetchedBudgets = try? await budgetsTask {
+                budgets = fetchedBudgets.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+            }
+            if let fetchedRecurring = try? await recurringTask {
+                recurringTransactions = fetchedRecurring
+            }
             if let fetchedCategories = try? await categoriesTask {
                 categories = fetchedCategories.sorted {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
             }
-            if accounts.isEmpty && selectedTab == .perspectives {
+            if accounts.isEmpty && (selectedTab == .perspectives || selectedTab == .budgets) {
                 selectedTab = .accounts
             }
             return nil
@@ -181,6 +197,14 @@ final class SessionStore: ObservableObject {
             return err.localizedDescription
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    func upsertRecurringTransaction(_ item: RecurringTransactionDTO) {
+        if let idx = recurringTransactions.firstIndex(where: { $0.id == item.id }) {
+            recurringTransactions[idx] = item
+        } else {
+            recurringTransactions.append(item)
         }
     }
 
@@ -314,6 +338,60 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    func syncPendingQuickAddCount() {
+        pendingQuickAddCount = WidgetDataStore.loadPendingSubmissions().count
+    }
+
+    /// Attempts to deliver any offline-queued Quick Add submissions and removes each once accepted.
+    @discardableResult
+    func flushPendingQuickAddSubmissions() async -> QueueFlushResult {
+        syncWidgetEnrollmentFromKeychain()
+        let result = await MobileSubmissionQueue.shared.flushPendingSubmissions(isWidget: false)
+        pendingQuickAddCount = result.remainingCount
+        if result.tokenRevoked {
+            clearWidgetEnrollment()
+            widgetNotice = "Your mobile widget token was revoked. Sign in to re-link this iPhone."
+        } else if result.sentCount > 0 {
+            let noun = result.sentCount == 1 ? "expense" : "expenses"
+            if result.remainingCount > 0 {
+                pendingQueueBanner = "Sent \(result.sentCount) queued \(noun); \(result.remainingCount) still waiting for US network access."
+            } else {
+                pendingQueueBanner = "Sent \(result.sentCount) queued \(noun)."
+            }
+        }
+        return result
+    }
+
+    /// Loads cached vendors for an account immediately and refreshes from GET /api/v1/mobile/accounts/{id}/vendors.
+    /// Silently falls back to the cached list when offline or outside US networks.
+    func refreshAccountVendors(accountID: String) async -> [MobileVendorSummary] {
+        guard !accountID.isEmpty else { return [] }
+        let cached = WidgetDataStore.loadVendors(forAccountID: accountID)
+        guard let active = KeychainStore.readActiveMobileWidgetToken() else {
+            return cached
+        }
+        let deviceID = KeychainStore.getOrCreateMobileDeviceIdentifier()
+        do {
+            let res = try await APIClient.shared.fetchMobileAccountVendors(
+                mobileToken: active.token,
+                mobileIdentifier: deviceID,
+                accountID: accountID
+            )
+            WidgetDataStore.saveVendors(res.vendors, forAccountID: accountID)
+            return res.vendors
+        } catch let err as APIError {
+            if case .tokenRevoked(let msg) = err {
+                clearWidgetEnrollment()
+                widgetNotice = msg
+            } else if !APIClient.isQueueableNetworkError(err) {
+                handleGlobalAPIError(err)
+            }
+            return cached
+        } catch {
+            return cached
+        }
+    }
+
     func downgradeSessionToBasic() async throws {
         guard isSignedIn else { return }
         let refreshed = try await APIClient.shared.refreshToken(
@@ -367,10 +445,12 @@ final class SessionStore: ObservableObject {
         needsPolicyApproval = false
         accounts = []
         perspectives = []
+        budgets = []
+        recurringTransactions = []
         categories = []
         accountBalances = [:]
         hasLoadedAccounts = false
-        if selectedTab == .accounts || selectedTab == .perspectives {
+        if selectedTab == .accounts || selectedTab == .perspectives || selectedTab == .budgets {
             selectedTab = .quickAdd
         }
         if activeSheet == .policyApproval {
@@ -384,6 +464,8 @@ final class SessionStore: ObservableObject {
         syncWidgetEnrollmentFromKeychain()
         widgetTargets = MobileTargetsResponse(accounts: [], categories: [])
         quickAddPreselectedAccountID = nil
+        pendingQuickAddCount = 0
+        pendingQueueBanner = ""
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -410,6 +492,9 @@ final class SessionStore: ObservableObject {
         selectedTab = .quickAdd
         quickAddPreselectedAccountID = parsed.accountID
         quickAddFocusTrigger += 1
+        Task {
+            _ = await self.flushPendingQuickAddSubmissions()
+        }
     }
 
     private func startExpiryWatchdog() {

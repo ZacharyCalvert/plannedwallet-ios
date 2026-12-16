@@ -391,4 +391,301 @@ final class PlannedWalletTests: XCTestCase {
         XCTAssertEqual(decoded.trend?.first?.accountValues?["a-loan"], -2549.25)
         XCTAssertEqual(decoded.averageDailySpend, 65.25)
     }
+
+    func testBudgetSpendAndLedgerSummaryCalculations() throws {
+        let accounts = [
+            AccountDTO(
+                id: "acc-1", adminID: "u-1", name: "Primary Everyday Checking", type: "checking",
+                description: "", alertOn: nil, alertDay: nil, loanDetails: nil, createdAt: "", updatedAt: ""
+            )
+        ]
+        let categories = [
+            CategoryDTO(id: "c-food", userID: nil, name: "Groceries", isDefault: true, createdAt: "", updatedAt: ""),
+            CategoryDTO(id: "c-rent", userID: nil, name: "Housing", isDefault: true, createdAt: "", updatedAt: ""),
+        ]
+        let spendBudget = BudgetDTO(
+            id: "b-1", userID: "u-1", name: "Daily Spend", description: "",
+            budgetType: "spend", dailySpendLimit: 50.0, startDate: nil,
+            accountIDs: ["acc-1"], excludedCategoryIDs: ["c-rent"], createdAt: "", updatedAt: ""
+        )
+        let records: [String: [CheckingRecordDTO]] = [
+            "acc-1": [
+                CheckingRecordDTO(
+                    id: "r1", accountID: "acc-1", categoryID: "c-food", reconcileReportID: nil,
+                    value: -60.0, dateSent: "2026-12-15", dateCleared: nil,
+                    entity: "Supermarket", description: "", createdAt: "2026-12-15T10:00:00Z", updatedAt: ""
+                ),
+                CheckingRecordDTO(
+                    id: "r2", accountID: "acc-1", categoryID: "c-rent", reconcileReportID: nil,
+                    value: -1500.0, dateSent: "2026-12-14", dateCleared: nil,
+                    entity: "Landlord", description: "", createdAt: "2026-12-14T10:00:00Z", updatedAt: ""
+                ),
+                CheckingRecordDTO(
+                    id: "r3", accountID: "acc-1", categoryID: "c-food", reconcileReportID: nil,
+                    value: -20.0, dateSent: "2026-12-10", dateCleared: nil,
+                    entity: "Coffee Shop", description: "", createdAt: "2026-12-10T10:00:00Z", updatedAt: ""
+                ),
+            ]
+        ]
+
+        let spendSummary = BudgetCalculations.computeBudgetSpendSummary(
+            budget: spendBudget,
+            window: .days7,
+            recordsByAccountID: records,
+            accounts: accounts,
+            categories: categories,
+            asOfDate: "2026-12-15"
+        )
+        XCTAssertEqual(spendSummary.daysTracked, 7)
+        XCTAssertEqual(spendSummary.totalAllowance, 350.0)
+        XCTAssertEqual(spendSummary.totalSpend, 80.0)
+        XCTAssertEqual(spendSummary.netSavings, 270.0)
+        XCTAssertEqual(spendSummary.daysOnBudget, 6)
+        XCTAssertEqual(spendSummary.daysOffBudget, 1)
+
+        let ledgerBudget = BudgetDTO(
+            id: "b-2", userID: "u-1", name: "Holiday Budget", description: "",
+            budgetType: "ledger", dailySpendLimit: 40.0, startDate: "2026-12-13",
+            accountIDs: ["acc-1"], excludedCategoryIDs: ["c-rent"], createdAt: "", updatedAt: ""
+        )
+        let entries = [
+            BudgetLedgerEntryDTO(
+                id: "e1", budgetID: "b-2", sourceAccountID: "acc-1", categoryID: "c-food",
+                amount: -50.0, entryDate: "2026-12-14", entity: "Corner Grocery", description: "",
+                createdAt: "2026-12-14T10:00:00Z", updatedAt: ""
+            ),
+            BudgetLedgerEntryDTO(
+                id: "e2", budgetID: "b-2", sourceAccountID: nil, categoryID: "c-food",
+                amount: 10.0, entryDate: "2026-12-15", entity: "Refund", description: "",
+                createdAt: "2026-12-15T10:00:00Z", updatedAt: ""
+            ),
+        ]
+        let ledgerSummary = BudgetCalculations.computeBudgetLedgerSummary(
+            budget: ledgerBudget,
+            window: .all,
+            entries: entries,
+            accounts: accounts,
+            categories: categories,
+            asOfDate: "2026-12-15"
+        )
+        XCTAssertEqual(ledgerSummary.daysTracked, 3)
+        XCTAssertEqual(ledgerSummary.totalAllowance, 120.0)
+        XCTAssertEqual(ledgerSummary.totalSpend, 40.0)
+        XCTAssertEqual(ledgerSummary.netSavings, 80.0)
+
+        let matches = BudgetCalculations.findMatchingLedgerBudgets(
+            budgets: [spendBudget, ledgerBudget],
+            accountID: "acc-1",
+            recordValue: -25.0,
+            dateSent: "2026-12-15",
+            categoryID: "c-food"
+        )
+        XCTAssertEqual(matches.map(\.id), ["b-2"])
+
+        let excludedMatches = BudgetCalculations.findMatchingLedgerBudgets(
+            budgets: [spendBudget, ledgerBudget],
+            accountID: "acc-1",
+            recordValue: -25.0,
+            dateSent: "2026-12-15",
+            categoryID: "c-rent"
+        )
+        XCTAssertTrue(excludedMatches.isEmpty)
+    }
+
+    func testIncomeSummaryAndStrictWritePayloads() throws {
+        let income1 = RecurringTransactionDTO(
+            id: "inc-1", userID: "u-1", accountID: "acc-1", transferAccountID: nil, categoryID: nil,
+            amount: 3000.0, lastDateApplied: "2026-12-01", frequency: "monthly", interval: 1,
+            schedule: nil, name: "Paycheck", entity: "Employer Payroll", description: "",
+            reminder: true, notifyDays: 3, earmark: false, cycleStartDate: nil, earmarkedAmount: 0,
+            nextDueDate: "2027-01-01", dueStatus: "scheduled", daysUntilDue: 17
+        )
+        let bill1 = RecurringTransactionDTO(
+            id: "bill-1", userID: "u-1", accountID: "acc-1", transferAccountID: nil, categoryID: nil,
+            amount: -1200.0, lastDateApplied: "2026-12-01", frequency: "monthly", interval: 1,
+            schedule: nil, name: "Rent", entity: "Housing", description: "",
+            reminder: true, notifyDays: 7, earmark: true, cycleStartDate: nil, earmarkedAmount: 600,
+            nextDueDate: "2027-01-01", dueStatus: "upcoming", daysUntilDue: 17
+        )
+
+        let summary = BudgetCalculations.computeIncomeSummary(incomes: [income1])
+        XCTAssertEqual(summary.estimatedAnnual, 36000.0, accuracy: 1.0)
+        XCTAssertEqual(summary.estimatedMonthly, 3000.0, accuracy: 1.0)
+        XCTAssertEqual(summary.activeCount, 1)
+
+        let rec = BudgetCalculations.computeRecommendedDailySpend(recurringTransactions: [income1, bill1])
+        XCTAssertGreaterThan(rec.dailyIncome, rec.dailyBills)
+        XCTAssertEqual(rec.recommendedLimit, ((rec.dailyIncome - rec.dailyBills) * 100).rounded() / 100)
+
+        let req = RecurringTransactionWriteRequest(
+            accountID: "acc-1",
+            transferAccountID: nil,
+            categoryID: nil,
+            amount: 2780.53,
+            lastDateApplied: nil,
+            frequency: "bi-monthly",
+            interval: 1,
+            schedule: nil,
+            name: "Paycheck",
+            entity: "Employer Payroll",
+            description: "",
+            reminder: false,
+            notifyDays: 5,
+            earmark: false
+        )
+        let data = try JSONEncoder().encode(req)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertTrue(json["notify_days"] is NSNull, "notify_days must encode as null when reminder is false")
+        XCTAssertEqual(json["amount"] as? Double, 2780.53)
+        XCTAssertEqual(json["earmark"] as? Bool, false)
+    }
+
+    func testMobileVendorsDecodeAndTwoCharCaseInsensitiveMatching() throws {
+        let json = """
+        {
+          "account_id": "acc-cc-1",
+          "vendors": [
+            { "entity": "Neighborhood Coffee", "category_id": "cat-dining" },
+            { "entity": "Corner Grocery", "category_id": "cat-groceries" },
+            { "entity": "Coffee Shop", "category_id": null },
+            { "entity": "Downtown Grocer", "category_id": "cat-groceries" }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(MobileVendorsResponse.self, from: json)
+        XCTAssertEqual(decoded.accountID, "acc-cc-1")
+        XCTAssertEqual(decoded.vendors.count, 4)
+        XCTAssertEqual(decoded.vendors[1].categoryID, "cat-groceries")
+        XCTAssertNil(decoded.vendors[2].categoryID)
+
+        // Requires at least 2 characters
+        XCTAssertTrue(Formatters.matchVendors(decoded.vendors, query: "").isEmpty)
+        XCTAssertTrue(Formatters.matchVendors(decoded.vendors, query: "c").isEmpty)
+        XCTAssertTrue(Formatters.matchVendors(decoded.vendors, query: "  c  ").isEmpty)
+
+        // Prefix matches rank ahead of mid-string matches, case-insensitively
+        let coffeeMatches = Formatters.matchVendors(decoded.vendors, query: "co")
+        XCTAssertEqual(coffeeMatches.map(\.entity), ["Corner Grocery", "Coffee Shop", "Neighborhood Coffee"])
+
+        // Exact case-insensitive match hides itself so the dropdown dismisses after tap
+        let exact = Formatters.matchVendors(decoded.vendors, query: "corner grocery")
+        XCTAssertTrue(exact.isEmpty)
+    }
+
+    func testAccountVendorCachePersistsAndUpsertsOffline() {
+        let suiteName = "test.pw.vendors.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let initial = [
+            MobileVendorSummary(entity: "Corner Grocery", categoryID: "cat-groceries"),
+            MobileVendorSummary(entity: "Coffee Shop", categoryID: nil),
+        ]
+        WidgetDataStore.saveVendors(initial, forAccountID: "acc-1", in: defaults)
+        XCTAssertEqual(WidgetDataStore.loadVendors(forAccountID: "acc-1", in: defaults), initial)
+        XCTAssertTrue(WidgetDataStore.loadVendors(forAccountID: "acc-other", in: defaults).isEmpty)
+
+        // Upserting existing vendor promotes it to index 0 with updated casing and category
+        WidgetDataStore.upsertCachedVendor(
+            MobileVendorSummary(entity: "coffee shop", categoryID: "cat-dining"),
+            forAccountID: "acc-1",
+            in: defaults
+        )
+        let updated = WidgetDataStore.loadVendors(forAccountID: "acc-1", in: defaults)
+        XCTAssertEqual(updated.map(\.entity), ["coffee shop", "Corner Grocery"])
+        XCTAssertEqual(updated[0].categoryID, "cat-dining")
+
+        WidgetDataStore.clearAll(in: defaults)
+        XCTAssertTrue(WidgetDataStore.loadVendors(forAccountID: "acc-1", in: defaults).isEmpty)
+    }
+
+    func testQueueableNetworkErrorDetectionDistinguishesOfflineAndGeoBlockFromAPIRejections() {
+        // Connectivity and edge geo-block errors should queue
+        XCTAssertTrue(APIClient.isQueueableNetworkError(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(APIClient.isQueueableNetworkError(URLError(.timedOut)))
+        XCTAssertTrue(APIClient.isQueueableNetworkError(URLError(.internationalRoamingOff)))
+        XCTAssertTrue(APIClient.isQueueableNetworkError(URLError(.cannotFindHost)))
+        XCTAssertTrue(APIClient.isQueueableNetworkError(APIError.httpError(status: 0, code: "NETWORK_ERROR", message: "No HTTP response.")))
+        XCTAssertTrue(APIClient.isQueueableNetworkError(APIError.httpError(status: 403, code: "HTTP_403", message: "Request failed with status 403.")))
+        XCTAssertTrue(APIClient.isQueueableNetworkError(APIError.httpError(status: 503, code: "HTTP_503", message: "Request failed with status 503.")))
+
+        // Real backend JSON API errors must NOT be queued as network errors
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.httpError(status: 400, code: "INVALID_ENTITY", message: "Bad entity")))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.httpError(status: 403, code: "FORBIDDEN", message: "Read-only")))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.httpError(status: 404, code: "ACCOUNT_NOT_FOUND", message: "Missing")))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.tokenRevoked("Revoked")))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.tierLimitExceeded("Limit")))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.policyApprovalRequired("Accept")))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.rateLimitExceeded(message: "Slow down", retryAfterSeconds: 30)))
+        XCTAssertFalse(APIClient.isQueueableNetworkError(APIError.readOnlyMaintenance("Maintenance")))
+    }
+
+    func testOfflineSubmissionQueueEnqueuesFlushesAndRemovesSentItems() async {
+        let suiteName = "test.pw.queue.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let queue = MobileSubmissionQueue()
+        let first = QueuedMobileSubmission(
+            id: "q-1",
+            accountID: "acc-cc-1",
+            accountName: "Rewards Card",
+            payload: MobileRecordCreateRequest(value: -14.50, dateSent: "2026-12-16", entity: "Coffee Shop", categoryID: "cat-dining")
+        )
+        let second = QueuedMobileSubmission(
+            id: "q-2",
+            accountID: "acc-cc-1",
+            accountName: "Rewards Card",
+            payload: MobileRecordCreateRequest(value: -52.00, dateSent: "2026-12-16", entity: "Corner Grocery", categoryID: "cat-groceries")
+        )
+        let third = QueuedMobileSubmission(
+            id: "q-3",
+            accountID: "acc-cc-1",
+            accountName: "Rewards Card",
+            payload: MobileRecordCreateRequest(value: -19.99, dateSent: "2026-12-16", entity: "Neighborhood Cafe", categoryID: nil)
+        )
+
+        await queue.enqueue(first, in: defaults)
+        await queue.enqueue(second, in: defaults)
+        await queue.enqueue(third, in: defaults)
+        XCTAssertEqual(WidgetDataStore.loadPendingSubmissions(in: defaults).map(\.id), ["q-1", "q-2", "q-3"])
+
+        // First flush: q-1 succeeds (removed immediately), q-2 fails with offline error (q-2 and q-3 stay queued)
+        var sentEntities: [String] = []
+        let partialResult = await queue.flushPendingSubmissions(
+            isWidget: false,
+            tokenOverride: "mob-tok",
+            deviceIDOverride: "dev-1",
+            in: defaults
+        ) { _, _, accID, payload, _ in
+            if payload.entity == "Corner Grocery" {
+                throw URLError(.notConnectedToInternet)
+            }
+            sentEntities.append(payload.entity)
+            return MobileRecordCreateResponse(id: "srv-1", accountID: accID, createdAt: "2026-12-16T12:00:00Z")
+        }
+
+        XCTAssertEqual(partialResult.sentCount, 1)
+        XCTAssertEqual(partialResult.remainingCount, 2)
+        XCTAssertFalse(partialResult.tokenRevoked)
+        XCTAssertEqual(sentEntities, ["Coffee Shop"])
+        XCTAssertEqual(WidgetDataStore.loadPendingSubmissions(in: defaults).map(\.id), ["q-2", "q-3"])
+
+        // Second flush once US network returns: remaining q-2 and q-3 succeed and are removed
+        let finalResult = await queue.flushPendingSubmissions(
+            isWidget: true,
+            tokenOverride: "mob-tok",
+            deviceIDOverride: "dev-1",
+            in: defaults
+        ) { _, _, accID, payload, _ in
+            sentEntities.append(payload.entity)
+            return MobileRecordCreateResponse(id: "srv-next", accountID: accID, createdAt: "2026-12-16T12:05:00Z")
+        }
+
+        XCTAssertEqual(finalResult.sentCount, 2)
+        XCTAssertEqual(finalResult.remainingCount, 0)
+        XCTAssertEqual(sentEntities, ["Coffee Shop", "Corner Grocery", "Neighborhood Cafe"])
+        XCTAssertTrue(WidgetDataStore.loadPendingSubmissions(in: defaults).isEmpty)
+    }
 }

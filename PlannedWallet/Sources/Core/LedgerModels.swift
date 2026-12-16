@@ -469,6 +469,7 @@ struct RecurringTransactionDTO: Codable, Identifiable, Hashable {
     let lastDateApplied: String?
     let frequency: String
     let interval: Int
+    let schedule: RecurringScheduleDTO?
     let name: String
     let entity: String
     let description: String
@@ -491,6 +492,7 @@ struct RecurringTransactionDTO: Codable, Identifiable, Hashable {
         case lastDateApplied = "last_date_applied"
         case frequency
         case interval
+        case schedule
         case name
         case entity
         case description

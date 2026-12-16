@@ -45,6 +45,50 @@ final class APIClient {
         return .httpError(status: status, code: code, message: message)
     }
 
+    /// Returns true when an error indicates a connectivity drop, timeout, captive portal,
+    /// or non-JSON CDN/edge geo-restriction (e.g., outside US networks) rather than a backend API rejection.
+    static func isQueueableNetworkError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            return isConnectivityURLErrorCode(urlError.code)
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return isConnectivityURLErrorCode(URLError.Code(rawValue: nsError.code))
+        }
+        if let apiError = error as? APIError,
+           case .httpError(let status, let code, _) = apiError {
+            if status == 0 && code == "NETWORK_ERROR" {
+                return true
+            }
+            // Non-JSON HTTP 403 / 502 / 503 / 504 come from edge geo-blocks, captive portals, or transient gateways
+            // (real Planned Wallet backend errors always decode as structured JSON APIErrorPayload codes).
+            if (status == 403 || status == 502 || status == 503 || status == 504) && code == "HTTP_\(status)" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isConnectivityURLErrorCode(_ code: URLError.Code) -> Bool {
+        switch code {
+        case .notConnectedToInternet,
+             .networkConnectionLost,
+             .timedOut,
+             .cannotFindHost,
+             .cannotConnectToHost,
+             .dnsLookupFailed,
+             .dataNotAllowed,
+             .internationalRoamingOff,
+             .callIsActive,
+             .cannotLoadFromNetwork,
+             .resourceUnavailable,
+             .secureConnectionFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
     func request<T: Decodable>(
         method: String,
         path: String,
@@ -214,6 +258,22 @@ final class APIClient {
         try await request(
             method: "GET",
             path: "/api/v1/mobile/accounts",
+            token: mobileToken,
+            mobileIdentifier: mobileIdentifier,
+            isWidget: isWidget
+        )
+    }
+
+    func fetchMobileAccountVendors(
+        mobileToken: String,
+        mobileIdentifier: String,
+        accountID: String,
+        isWidget: Bool = false
+    ) async throws -> MobileVendorsResponse {
+        let encoded = AppConfig.encodePathSegment(accountID)
+        return try await request(
+            method: "GET",
+            path: "/api/v1/mobile/accounts/\(encoded)/vendors",
             token: mobileToken,
             mobileIdentifier: mobileIdentifier,
             isWidget: isWidget

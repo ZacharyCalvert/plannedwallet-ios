@@ -330,7 +330,7 @@ struct MobileTargetsResponse: Codable {
     let categories: [MobileCategorySummary]
 }
 
-struct MobileRecordCreateRequest: Encodable {
+struct MobileRecordCreateRequest: Codable, Equatable {
     let value: Double
     let dateSent: String
     let entity: String
@@ -353,6 +353,50 @@ struct MobileRecordCreateResponse: Codable {
         case id
         case accountID = "account_id"
         case createdAt = "created_at"
+    }
+}
+
+struct MobileVendorSummary: Codable, Hashable, Identifiable {
+    let entity: String
+    let categoryID: String?
+
+    var id: String { entity.lowercased() }
+
+    enum CodingKeys: String, CodingKey {
+        case entity
+        case categoryID = "category_id"
+    }
+}
+
+struct MobileVendorsResponse: Codable, Equatable {
+    let accountID: String
+    let vendors: [MobileVendorSummary]
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case vendors
+    }
+}
+
+struct QueuedMobileSubmission: Codable, Identifiable, Equatable {
+    let id: String
+    let accountID: String
+    let accountName: String
+    let payload: MobileRecordCreateRequest
+    let queuedAt: Date
+
+    init(
+        id: String = UUID().uuidString,
+        accountID: String,
+        accountName: String,
+        payload: MobileRecordCreateRequest,
+        queuedAt: Date = Date()
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.accountName = accountName
+        self.payload = payload
+        self.queuedAt = queuedAt
     }
 }
 

@@ -23,6 +23,7 @@ struct RecordEditorSheet: View {
     @State private var isCleared: Bool = false
     @State private var dateCleared: Date = Date()
     @State private var descriptionText: String = ""
+    @State private var skipBudgetLedger: Bool = false
 
     @State private var isSaving: Bool = false
     @State private var showDeleteConfirm: Bool = false
@@ -35,6 +36,18 @@ struct RecordEditorSheet: View {
 
     private var isReconciledReadOnly: Bool {
         existingRecord?.isReconciled == true
+    }
+
+    private var matchingLedgerBudgets: [BudgetDTO] {
+        guard existingRecord == nil, isExpense else { return [] }
+        let signedValue = -(Formatters.parsePositiveAmount(amountText) ?? 1.0)
+        return BudgetCalculations.findMatchingLedgerBudgets(
+            budgets: store.budgets,
+            accountID: account.id,
+            recordValue: signedValue,
+            dateSent: Formatters.isoString(from: dateSent),
+            categoryID: selectedCategoryID.isEmpty ? nil : selectedCategoryID
+        )
     }
 
     private var navTitle: String {
@@ -112,6 +125,19 @@ struct RecordEditorSheet: View {
                     TextField("Optional memo or description", text: $descriptionText, axis: .vertical)
                         .lineLimit(2...4)
                         .disabled(isReconciledReadOnly)
+                }
+
+                if !matchingLedgerBudgets.isEmpty {
+                    Section("Budget Ledger") {
+                        Toggle(isOn: $skipBudgetLedger) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Skip ledger")
+                                Text("Applies to: \(matchingLedgerBudgets.map(\.name).joined(separator: ", "))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
 
                 if !errorMessage.isEmpty {
@@ -245,6 +271,23 @@ struct RecordEditorSheet: View {
                     accountID: account.id,
                     payload: payload
                 )
+                if !skipBudgetLedger && !matchingLedgerBudgets.isEmpty {
+                    let entryPayload = BudgetLedgerEntryWriteRequest(
+                        sourceAccountID: account.id,
+                        categoryID: payload.categoryID,
+                        amount: payload.value,
+                        entryDate: payload.dateSent,
+                        entity: payload.entity,
+                        description: payload.description
+                    )
+                    for budget in matchingLedgerBudgets {
+                        _ = try? await APIClient.shared.createBudgetLedgerEntry(
+                            token: store.standardToken,
+                            budgetID: budget.id,
+                            payload: entryPayload
+                        )
+                    }
+                }
             }
             store.recordActivityAndMaybeRefresh()
             onSaved(saved)
